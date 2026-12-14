@@ -99,6 +99,12 @@ textarea{width:100%;padding:12px;border-radius:12px;border:1px solid var(--line)
 #scanVideo{width:min(90vw,420px);aspect-ratio:1;object-fit:cover;border-radius:12px;background:#000}
 .toast{white-space:pre-line;position:fixed;left:50%;top:calc(170px + env(safe-area-inset-top));transform:translateX(-50%);z-index:3000;background:#000c;border:1px solid var(--line);padding:10px 16px;border-radius:12px;font-size:15px;max-width:90vw;text-align:center;display:none}
 .toast.on{display:block}.toast.big{font-size:20px;font-weight:700;border-color:var(--warn)}
+/* 부드럽게: 화면·팝업은 살짝 나타나고, 알림은 위에서 내려오고, 버튼은 누르는 동안 살짝 눌림 (투명도·scale만 써서 기존 위치·transform은 그대로) */
+.screen.on,.ov.on{animation:fadeIn .22s ease-out}
+.toast.on{animation:toastIn .22s ease-out}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes toastIn{from{opacity:0;transform:translateX(-50%) translateY(-10px)}to{opacity:1;transform:translateX(-50%)}}
+button{transition:scale .1s}button:not(:disabled):active{scale:.96}
 .leaflet-container{background:#1b2027}
 .chaserTip{background:var(--chaser);color:#fff;border:0;font-weight:700}
 /* 어두운 지도: 밝은 지도 타일을 반전해서 어두운 화면과 맞춤 */
@@ -1407,6 +1413,8 @@ const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 const CODECH = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const rid = (n, abc = CODECH) => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => abc[b % abc.length]).join('');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// 내용이 바뀔 때만 다시 만듦 (방 데이터가 올 때마다 새로 만들면 등장 애니메이션이 끊김). 다른 곳에서 바꿔 놨으면(첫 칸이 다르면) 다시 만듦
+const setHtml = (el, html) => { if (el._h === html && el._f === el.firstChild) return; el.innerHTML = html; el._h = html; el._f = el.firstChild; };
 const fmt = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 // 아이폰은 웹 진동 기능이 없어서, 숨은 스위치를 눌러 짧은 '틱'을 냄 (iOS 18 이상 사파리, 화면을 누른 순간이 아니면 안 울릴 수도 있음)
 const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -2080,16 +2088,39 @@ function badgeHtml(o) {
 }
 const badgeIcon = o => L.divIcon({ className: 'pbw', html: badgeHtml(o), iconSize: o.me ? [40, 40] : [34, 34], iconAnchor: o.me ? [20, 20] : [17, 17] });
 function badge(ll, o) { const m = L.marker(ll, { icon: badgeIcon(o), interactive: false, keyboard: false }); m._bh = badgeHtml(o); return m; }
-function badgeSet(m, ll, o) { if (ll) m.setLatLng(ll); const h = badgeHtml(o); if (h !== m._bh) { m._bh = h; m.setIcon(badgeIcon(o)); } }
+function badgeSet(m, ll, o, jump) { if (ll) glideTo(m, ll, jump); const h = badgeHtml(o); if (h !== m._bh) { m._bh = h; m.setIcon(badgeIcon(o)); } }
+// 마커를 새 위치로 0.8초 동안 미끄러지듯 옮김 (끝으로 갈수록 느리게). jump·지도에 없음·60m 넘게 튄 값은 바로 옮김. 움직이는 마커만 rAF 하나로 돌림
+const GLIDE_MS = 800, gliding = new Set();
+let glideRaf = 0, glideAt = 0;
+function glideTo(m, ll, jump) {
+  const to = L.latLng(ll), cur = m.getLatLng();
+  if (jump || !m._map || !cur || cur.distanceTo(to) > 60) { gliding.delete(m); m._gl = null; m.setLatLng(to); return; }
+  if (m._gl ? m._gl.to.equals(to) : cur.equals(to)) return;
+  m._gl = { from: cur, to, t0: performance.now() }; gliding.add(m);
+  if (!glideRaf) glideRaf = requestAnimationFrame(glideStep);
+}
+function glideStep(t) {
+  glideRaf = 0;
+  if (t - glideAt >= 30) { // 초당 30번이면 충분히 부드럽고, 매 프레임(60번)보다 폰 부담이 절반
+    glideAt = t;
+    for (const m of gliding) {
+      if (m._map && m._map._animatingZoom) continue; // 확대·축소 애니메이션 중엔 기다림
+      const g = m._gl, p = Math.min(1, Math.max(0, (t - g.t0) / GLIDE_MS)), e = 1 - (1 - p) ** 3;
+      m.setLatLng([g.from.lat + (g.to.lat - g.from.lat) * e, g.from.lng + (g.to.lng - g.from.lng) * e]);
+      if (p >= 1) { gliding.delete(m); m._gl = null; }
+    }
+  }
+  if (gliding.size) glideRaf = requestAnimationFrame(glideStep);
+}
 function drawSelf(mo, color) {
   if (!S.fix) return;
   const ll = [S.fix.lat, S.fix.lng], r = Math.min(S.fix.acc, 200);
   if (!mo.self) {
     mo.acc = L.circle(ll, { radius: r, stroke: false, fillColor: color, fillOpacity: .15, interactive: false }).addTo(mo.map);
     mo.self = badge(ll, { me: true, ini: '나', col: '#ffd400' }).setZIndexOffset(1000).addTo(mo.map);
-  } else {
-    mo.self.setLatLng(ll);
-    mo.acc.setLatLng(ll).setRadius(r).setStyle({ fillColor: color });
+  } else { // 지도가 나를 따라갈 땐 지도째 바로 옮겨지니 그대로, 지도를 손으로 옮겨 놨을 땐 미끄러지듯
+    glideTo(mo.self, ll, S.follow); glideTo(mo.acc, ll, S.follow);
+    mo.acc.setRadius(r).setStyle({ fillColor: color });
   }
   if (!mo.centered) { mo.map.setView(ll, 17); mo.centered = true; }
 }
@@ -4552,7 +4583,7 @@ function drawRadar(mo) {
   for (const id of Object.keys(mo.radarM)) if (!keep.has(id)) { mo.radarG.removeLayer(mo.radarM[id]); delete mo.radarM[id]; }
   for (const [id, p] of list) {
     const dg = disguised(room.players[id], t), key = id + (dg ? ':d' : '');
-    if (mo.radarM[key]) mo.radarM[key].setLatLng([p.lat, p.lng]);
+    if (mo.radarM[key]) glideTo(mo.radarM[key], [p.lat, p.lng]);
     else mo.radarM[key] = badge([p.lat, p.lng], { name: dg ? '추격자' : p.name, col: dg ? '#ff4d4f' : '#3ba3ff' }).addTo(mo.radarG);
   }
 }
@@ -4688,7 +4719,7 @@ function drawSkills(mo) {
     if (id === S.pid || p.role !== me.role || p.lat == null) continue;
     const mineT = me.tele && me.tele.with === id && (me.tele.until || 0) > t, theirT = p.tele && p.tele.with === S.pid && (p.tele.until || 0) > t;
     if (!mineT && !theirT) continue;
-    items.push({ key: 'tl' + id, make: () => badge([p.lat, p.lng], { pre: '🔮', name: p.name, col: ROLE_COL[me.role] || '#3ba3ff' }), update: mk => mk.setLatLng([p.lat, p.lng]) });
+    items.push({ key: 'tl' + id, make: () => badge([p.lat, p.lng], { pre: '🔮', name: p.name, col: ROLE_COL[me.role] || '#3ba3ff' }), update: mk => glideTo(mk, [p.lat, p.lng]) });
   }
   if (A.predict && (A.predict.until || 0) > t && A.predict.p0) {
     const pr = A.predict, ll = [[pr.p0.lat, pr.p0.lng], [pr.p1.lat, pr.p1.lng]];
@@ -4702,7 +4733,7 @@ function drawSkills(mo) {
   }
   for (const [id, p] of Object.entries(room.players)) { // 도박수: 상대 실제 위치 공개
     if (!p.role || p.role === me.role || p.lat == null || !((p.revealUntil || 0) > t) || !Logic.alive(p, (room.hits || {})[id])) continue;
-    items.push({ key: 'rv' + id, make: () => badge([p.lat, p.lng], { pre: '🎲', name: p.name, col: ROLE_COL[p.role] || '#ff4d4f' }), update: mk => mk.setLatLng([p.lat, p.lng]) });
+    items.push({ key: 'rv' + id, make: () => badge([p.lat, p.lng], { pre: '🎲', name: p.name, col: ROLE_COL[p.role] || '#ff4d4f' }), update: mk => glideTo(mk, [p.lat, p.lng]) });
   }
   if (A.escapeRoute && (A.escapeRoute.until || 0) > t && S.fix && (S.snap || []).length) {
     const c = S.snap.reduce((b, x) => (!b || Logic.dist(S.fix, x) < Logic.dist(S.fix, b) ? x : b), null), k = Math.cos(S.fix.lat * Math.PI / 180);
@@ -4748,7 +4779,7 @@ function drawSkills(mo) {
   // 도망자: 거울로 되돌려진 현상수배에 걸린 추격자 위치
   if (me.role === 'runner') for (const [id, p] of Object.entries(room.players)) {
     if (p.role !== 'chaser' || p.lat == null || (p.wantedUntil || 0) <= t) continue;
-    items.push({ key: 'xw' + id, make: () => badge([p.lat, p.lng], { pre: '🎯', name: p.name, col: '#ff4d4f' }), update: mk => mk.setLatLng([p.lat, p.lng]) });
+    items.push({ key: 'xw' + id, make: () => badge([p.lat, p.lng], { pre: '🎯', name: p.name, col: '#ff4d4f' }), update: mk => glideTo(mk, [p.lat, p.lng]) });
   }
   // 위치 추적기: 붙은 상대의 위치를 20초마다 찍음
   for (const [id, p] of Object.entries(room.players)) {
@@ -4793,7 +4824,7 @@ function drawSkills(mo) {
   S.detects = (S.detects || []).filter(d => d.until > t);
   for (const d of S.detects) {
     const p = room.players[d.id]; if (!p || p.lat == null) continue;
-    items.push({ key: 'q' + d.id, make: () => badge([p.lat, p.lng], { pre: '🛰', name: p.name, col: '#ff4d4f' }), update: mk => mk.setLatLng([p.lat, p.lng]) });
+    items.push({ key: 'q' + d.id, make: () => badge([p.lat, p.lng], { pre: '🛰', name: p.name, col: '#ff4d4f' }), update: mk => glideTo(mk, [p.lat, p.lng]) });
   }
   S.trapReveals = (S.trapReveals || []).filter(r => r.until > t);
   for (const r of S.trapReveals) {
@@ -6398,9 +6429,9 @@ function renderResult() {
   $('#r-title').textContent = r.winner ? `${roleName(r.winner, room)} 승리!` : '게임 종료';
   $('#r-sub').textContent = [r.reason, me.role ? (me.role === r.winner ? '이겼어요 🎉' : '졌어요') : ''].filter(Boolean).join(' · ');
   const endAt = r.at || now(), P = room.players, M = Logic.mvp(P, room.startAt, endAt);
-  $('#r-mvp').innerHTML = [['chaser', '잡은 횟수', p => `${(p.stats && p.stats.catches) || 0}명 잡음`], ['runner', '생존', p => `생존 ${fmt(Logic.survivalMs(p, room.startAt, endAt))}`]]
-    .filter(([role]) => M[role]).map(([role, , f]) => `<div class="mvp">🏆 MVP ${roleName(role, room)} · ${esc(P[M[role]].name)} <span class="dim small">${f(P[M[role]])}</span></div>`).join('');
-  $('#r-list').innerHTML = Object.entries(P).filter(([, p]) => p.role).map(([id, p]) => {
+  setHtml($('#r-mvp'), [['chaser', '잡은 횟수', p => `${(p.stats && p.stats.catches) || 0}명 잡음`], ['runner', '생존', p => `생존 ${fmt(Logic.survivalMs(p, room.startAt, endAt))}`]]
+    .filter(([role]) => M[role]).map(([role, , f]) => `<div class="mvp">🏆 MVP ${roleName(role, room)} · ${esc(P[M[role]].name)} <span class="dim small">${f(P[M[role]])}</span></div>`).join(''));
+  setHtml($('#r-list'), Object.entries(P).filter(([, p]) => p.role).map(([id, p]) => {
     const hp = Logic.hpOf(id === S.pid && S.gameKey ? { ...p, selfDmg: S.selfDmg, augs: S.augs } : p, hits[id]);
     const s = p.stats || {}, km = ((s.dist || 0) / 1000).toFixed(2);
     const caught = p.role === 'chaser' ? `잡음 ${s.catches || 0}` : `잡힘 ${(hits[id] && hits[id].catches) || 0} · 생존 ${fmt(Logic.survivalMs(p, room.startAt, endAt))}`;
@@ -6408,13 +6439,19 @@ function renderResult() {
     return `<li class="col"><div class="top"><span><span class="badge ${p.role}">${roleName(p.role, room, p.job, id)}</span> ${p.zombieAt ? '🧟 ' : ''}${p.jailed ? (modeOf(room) === 'ice' ? '🧊 ' : '🔒 ') : ''}${esc(p.name)}${M[p.role] === id ? ' 🏆' : ''}</span><span class="${hp > 0 ? 'ok' : 'dim'}">${hp > 0 ? '체력 ' + Math.ceil(hp) : (p.forfeit ? '기권' : `탈락${deathLabel(p.stats, P) ? ' · ' + deathLabel(p.stats, P) : ''}`)}</span></div>`
       + `<span class="stat">🏃 ${km}km · 최고 ${Math.round(s.vmax || 0)}km/h · ${caught} · 스킬 ${s.skills || 0}회</span>`
       + (augs.length ? `<div class="insaugs">${augs.map(augChip).join('')}</div>` : '') + '</li>';
-  }).join('');
+  }).join(''));
   }
   const isHost = room.hostId === S.pid;
   $('#btnAgain').style.display = isHost ? 'block' : 'none';
   $('#r-wait').textContent = isHost ? '같은 멤버로 로비에 돌아가요 (구역·설정 그대로, 역할은 다시 랜덤)' : "방장이 '한 판 더'를 누르면 같은 방에서 다시 시작해요";
   const key = room.startAt + ':' + r.at;
-  if (S.resultKey !== key) { S.resultKey = key; sfx((r.winner === 'asn' ? r.boss === S.pid : me.role && me.role === r.winner) ? 'win' : 'lose'); }
+  if (S.resultKey !== key) {
+    S.resultKey = key; sfx((r.winner === 'asn' ? r.boss === S.pid : me.role && me.role === r.winner) ? 'win' : 'lose');
+    // 처음 뜰 때만: MVP 카드가 톡 튀어나오고 순위 줄이 차례로 올라옴
+    const pop = [{ opacity: 0, transform: 'scale(.85)' }, { opacity: 1, transform: 'scale(1.04)', offset: .7 }, { opacity: 1, transform: 'none' }], rise = [{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }];
+    document.querySelectorAll('#r-mvp .mvp').forEach((el, i) => el.animate(pop, { duration: 420, delay: 100 + i * 120, easing: 'ease-out', fill: 'backwards' }));
+    document.querySelectorAll('#r-list > li').forEach((el, i) => el.animate(rise, { duration: 380, delay: 300 + Math.min(i, 12) * 60, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'backwards' }));
+  }
 }
 // 한 판 더 (방장): 같은 방 로비로, 지난 게임 기록 정리
 $('#btnAgain').onclick = safe(async () => {
@@ -6822,7 +6859,7 @@ function rpDraw() {
     const pos = rpPos(p.pts, T), dead = p.diedAt && d.meta.startAt && T >= (p.diedAt - d.meta.startAt) / 1000;
     const zomb = p.zombieAt && d.meta.startAt && T >= (p.zombieAt - d.meta.startAt) / 1000;
     if (pos) {
-      badgeSet(o.dot, [pos.lat, pos.lng], { name: p.name, col: zomb ? '#84cc16' : p.col, op: dead || pos.stale ? .4 : 1, pre: dead ? (p.forfeit ? '🏳️' : '💀') : zomb ? '🧟' : undefined });
+      badgeSet(o.dot, [pos.lat, pos.lng], { name: p.name, col: zomb ? '#84cc16' : p.col, op: dead || pos.stale ? .4 : 1, pre: dead ? (p.forfeit ? '🏳️' : '💀') : zomb ? '🧟' : undefined }, true); // 리플레이는 매 프레임 위치를 주니 바로
       if (!o.on) { o.dot.addTo(RP.g); o.on = true; }
     } else if (o.on) { RP.g.removeLayer(o.dot); o.on = false; }
   }
