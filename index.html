@@ -1717,6 +1717,9 @@ function setBgm(on) {
 }
 document.querySelectorAll('.btnSet').forEach(b => { b.onclick = () => { renderSet(); renderFs(); $('#btnFb').style.display = S.screen === 's-game' ? 'none' : ''; $('#ov-set').classList.add('on'); }; });
 $('#setBgm').onclick = () => setBgm(!bgmOn);
+// 같이 노는 폰끼리 맞아야 하는 버전: 저장 방식·판정·보안 규칙에 걸리는 걸 바꿔서 올릴 때 1 올리기
+// (새로 올린 뒤 새로고침 안 한 폰이 같은 방에 섞이면 로비가 알려 주고 시작을 막음)
+const GAME_VER = 1;
 // 피드백·버그 제보: feedback/ 에 쓰기만 (읽기는 Firebase 콘솔에서)
 const APP_VER = (() => { const d = new Date(document.lastModified); return isNaN(d) ? '?' : d.toISOString().slice(0, 16).replace('T', ' '); })();
 function openFb() {
@@ -2254,7 +2257,7 @@ $('#btnCreate').onclick = safe(async () => {
   await set(ref(db, `rooms/${code}`), {
     hostId: pid, status: 'lobby', createdAt: serverTimestamp(),
     settings: { chasers: 1 },
-    players: { [pid]: { name, joinedAt: serverTimestamp() } }
+    players: { [pid]: { name, joinedAt: serverTimestamp(), ver: GAME_VER } }
   });
   enterRoom(code, pid, name);
 });
@@ -2268,7 +2271,7 @@ $('#btnJoin').onclick = safe(async () => {
   if (!st.exists()) return toast('없는 방이에요');
   if (st.val() !== 'lobby') return toast('이미 시작한 게임이에요');
   const pid = (await ensureAuth()) || rid(10, ALNUM);
-  await set(ref(db, `rooms/${code}/players/${pid}`), { name, joinedAt: serverTimestamp() });
+  await set(ref(db, `rooms/${code}/players/${pid}`), { name, joinedAt: serverTimestamp(), ver: GAME_VER });
   enterRoom(code, pid, name);
 });
 
@@ -2715,10 +2718,14 @@ $('#btnRec').onclick = safe(async () => {
 /* ---------- 로비 ---------- */
 function renderLobby() {
   const room = S.room, isHost = room.hostId === S.pid, players = Object.entries(room.players || {}), n = players.length;
+  // 버전: 옛 버전(새로 올린 뒤 새로고침 안 한 폰)이 섞이면 표시하고 시작을 막음. 내 기록이 내 버전과 다르면 고치고, 내가 옛 버전이면 새로고침 안내
+  const newest = Math.max(GAME_VER, ...players.map(([, p]) => p.ver || 0)), stale = players.filter(([, p]) => (p.ver || 0) < newest), me = room.players[S.pid];
+  if (me && me.ver !== GAME_VER && S.verSent !== S.code) { S.verSent = S.code; update(meRef(), { ver: GAME_VER }).catch(e => console.error(e)); }
+  if (GAME_VER < newest && S.oldWarned !== S.code) { S.oldWarned = S.code; toast('🔄 새 버전이 나왔어요. 새로고침해 주세요', true); }
   $('#l-code').textContent = S.code;
   $('#l-count').textContent = `${n}명`;
   $('#l-list').innerHTML = players.map(([id, p]) =>
-    `<li><span>${id === room.hostId ? '👑 ' : ''}${esc(p.name)}${id === S.pid ? ' (나)' : ''}</span><span class="${p.ready ? 'ok' : 'dim'}">${p.ready ? '준비 ✓' : '센서 대기'}</span></li>`).join('');
+    `<li><span>${id === room.hostId ? '👑 ' : ''}${esc(p.name)}${id === S.pid ? ' (나)' : ''}</span>${(p.ver || 0) < newest ? '<span style="color:var(--warn)">옛 버전 · 새로고침</span>' : `<span class="${p.ready ? 'ok' : 'dim'}">${p.ready ? '준비 ✓' : '센서 대기'}</span>`}</li>`).join('');
   $('#btnReady').style.display = S.sensorsOn ? 'none' : 'block';
   const ch = Math.min(Math.max(1, (room.settings && room.settings.chasers) || 1), Math.max(1, n - 1));
   $('#l-chasers').textContent = ch;
@@ -2755,8 +2762,9 @@ function renderLobby() {
   syncRecommend(room);
   const allReady = players.every(([, p]) => p.ready);
   $('#btnStart').style.display = isHost ? 'block' : 'none';
-  $('#btnStart').disabled = !(n >= 2 && allReady && area);
-  $('#l-hint').textContent = n < 2 ? '2명 이상이어야 시작할 수 있어요'
+  $('#btnStart').disabled = !(n >= 2 && allReady && area && !stale.length);
+  $('#l-hint').textContent = stale.length ? (GAME_VER < newest ? '내 화면이 옛 버전이에요 → 새로고침해 주세요' : `${stale.map(([, p]) => p.name).join(', ')}: 옛 버전 → 새로고침해야 시작할 수 있어요`)
+    : n < 2 ? '2명 이상이어야 시작할 수 있어요'
     : !allReady ? '모두 센서를 켜야 시작할 수 있어요'
     : !area ? (S.sensorsOn ? 'GPS 신호를 기다리는 중…' : '방장이 센서를 켜면 구역이 정해져요') : '';
   const mo = getMap('lmap');
