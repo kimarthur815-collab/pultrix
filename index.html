@@ -531,8 +531,8 @@ const RULES = {
   ST_MAX: { runner: 100, chaser: 150 },
   EXHAUST_WARN_SEC: 5,       // 스태미나 0에서 뛰면 이 시간 동안은 경고만 (GPS 속도가 늦게 반영될 수 있어서)
   EXHAUST_RESET_SEC: 3,      // 이 시간 이상 걷거나 멈추면 경고 시간이 다시 처음부터
-  MF_POLICE: 1,              // 마피아 모드: 경찰 수 (추천: 4명 이상이면 1)
-  MF_DOCTOR: 1,              // 마피아 모드: 의사 수 (추천: 5명 이상이면 1)
+  MF_POLICE: 1,              // 마피아 모드: 경찰 수 (추천: 4명 이상이면 1, 15명부터 약 10명마다 1명 더)
+  MF_DOCTOR: 1,              // 마피아 모드: 의사 수 (추천: 5명 이상이면 1, 15명부터 약 10명마다 1명 더)
   ST_MUL: 1,                 // 스태미나 소모 배율 (방장이 ×0.5~×2로 바꿀 수 있음). 기본 소모는 ST_BASE_PER_MS
   ARROW_UNLOCK_SEC: 120,     // 추격 시작(또는 정지 해제) 후 화살표가 열리는 시간
   ARROW_EVERY_SEC: 40,       // 화살표 주기 (도망자 미니맵 갱신의 약 2배)
@@ -1341,8 +1341,8 @@ const Logic = (() => {
       AUG_ON: 1,
       SPOT_COUNT: Math.min(6, Math.max(2, Math.ceil(n / 2)) + (r > 600 ? 1 : 0)),
       AUG_EVERY_SEC: gameMin * 60 / 3,
-      MF_POLICE: n >= 4 ? 1 : 0,
-      MF_DOCTOR: n >= 5 ? 1 : 0,
+      MF_POLICE: n >= 4 ? Math.max(1, Math.round(n / 10)) : 0,
+      MF_DOCTOR: n >= 5 ? Math.max(1, Math.round(n / 10)) : 0,
       TRACK_USES: RULE_DEFAULTS.TRACK_USES, ICE_SELF_USES: RULE_DEFAULTS.ICE_SELF_USES
     };
   }
@@ -2623,8 +2623,8 @@ const SET_FIELDS = [
   { g: '증강', k: 'AUG_ON', name: '증강', toggle: true, f: v => (v ? '켜짐' : '꺼짐') },
   { g: '증강', k: 'SPOT_COUNT', name: '증강 지점 수', step: 1, min: 0, max: 10, f: v => `${v}개`, aug: true },
   { g: '증강', k: 'AUG_EVERY_SEC', name: '보상 선택 간격', step: 60, min: 120, max: 1800, f: fmtDur, aug: true },
-  { g: '마피아', k: 'MF_POLICE', name: '경찰 수', step: 1, min: 0, max: 2, f: v => `${v}명`, mf: true },
-  { g: '마피아', k: 'MF_DOCTOR', name: '의사 수', step: 1, min: 0, max: 2, f: v => `${v}명`, mf: true },
+  { g: '마피아', k: 'MF_POLICE', name: '경찰 수', step: 1, min: 0, max: 10, f: v => `${v}명`, mf: true },
+  { g: '마피아', k: 'MF_DOCTOR', name: '의사 수', step: 1, min: 0, max: 10, f: v => `${v}명`, mf: true },
   { g: '얼음땡', k: 'ICE_SELF_USES', name: '스스로 얼음 횟수', step: 1, min: 0, max: 5, f: v => (v ? `판마다 ${v}회` : '없음'), ice: true }
 ];
 // 마피아 모드에선 안 쓰는 설정 (숨는 시간·화살표·잡기 데미지 없음)
@@ -2898,7 +2898,7 @@ $('#btnStart').onclick = safe(async () => {
   const game = mergedSettings(room).out, mafia = modeOf(room) === 'mafia'; // 모든 폰이 같은 설정으로 시작
   const jobs = mafia ? Logic.assignJobs(roles, game.MF_POLICE || 0, game.MF_DOCTOR || 0) : {};
   Logic.applySettings(gameRules({ settings: { ...room.settings, game } }));
-  const u = { status: 'playing', startAt: Math.round(now()) + RULES.START_DELAY_SEC * 1000, result: null, hits: null, events: null, traps: null, zones: null, pings: null, fakes: null, mugung: null, timeShift: null, storm: null, cams: null, supplies: null, smokes: null, blackout: null, nets: null, blocks: null, radioJam: null, fog: null, votes: null, rifle: null, rps: null, bombs: null, chats: null, chatOpen: null, fx: null, iceMines: null, shelters: null, spots: {}, 'settings/game': game };
+  const u = { status: 'playing', startAt: Math.round(now()) + RULES.START_DELAY_SEC * 1000, result: null, hits: null, events: null, traps: null, zones: null, pings: null, fakes: null, mugung: null, timeShift: null, storm: null, cams: null, supplies: null, smokes: null, blackout: null, nets: null, blocks: null, radioJam: null, fog: null, votes: null, rifles: null, rps: null, bombs: null, chats: null, chatOpen: null, fx: null, iceMines: null, shelters: null, spots: {}, 'settings/game': game };
   if (RULES.AUG_ON) for (let i = 0; i < game.SPOT_COUNT; i++) u.spots['s' + i] = { ...Logic.randomSpot(room.settings.area), at: 0 };
   for (const id of ids) {
     u[`players/${id}/role`] = roles[id];
@@ -3185,17 +3185,17 @@ async function mfOut(id, why, by) {
   if (r.committed && why !== 'vote') push(roomRef('events'), { type: 'mfOut', target: id, why, by: by || null, at: serverTimestamp() });
   return r.committed;
 }
-// 매초: 탈락한 경찰은 저격총을 떨어뜨림, 시민은 10m 안이면 주움, 끝난 투표 집계
+// 매초: 탈락한 경찰은 저격총을 떨어뜨림(경찰이 여럿이면 총도 여럿: 떨어뜨린 사람별로 따로), 시민은 10m 안이면 주움, 끝난 투표 집계
 function mafiaTick(room, me, t, meAlive) {
   if (!meAlive && me.job === 'police' && !S.rifleDropped) {
     S.rifleDropped = true;
     const pos = me.lat != null ? { lat: me.lat, lng: me.lng } : S.fix ? { lat: S.fix.lat, lng: S.fix.lng } : null;
-    if (pos) { update(roomRef(), { rifle: { ...pos, at: t }, [`players/${S.pid}/job`]: 'exPolice' }); push(roomRef('events'), { type: 'rifleDrop', at: serverTimestamp() }); }
+    if (pos) { update(roomRef(), { [`rifles/${S.pid}`]: { ...pos, at: t }, [`players/${S.pid}/job`]: 'exPolice' }); push(roomRef('events'), { type: 'rifleDrop', at: serverTimestamp() }); }
   }
-  const rf = room.rifle;
-  if (rf && meAlive && me.role === 'runner' && !me.job && S.fix && !S.rifleBusy && Logic.dist(S.fix, rf) <= Logic.MODE_RULES.MF_PICK_M) {
+  const rf = S.fix && Object.entries(room.rifles || {}).find(([, r]) => r && Logic.dist(S.fix, r) <= Logic.MODE_RULES.MF_PICK_M);
+  if (rf && meAlive && me.role === 'runner' && !me.job && !S.rifleBusy) {
     S.rifleBusy = true;
-    runTransaction(roomRef('rifle'), cur => (cur ? null : undefined)).then(r => {
+    runTransaction(roomRef(`rifles/${rf[0]}`), cur => (cur ? null : undefined)).then(r => {
       if (!r.committed) return;
       S.augs = { ...S.augs, mfCheck: { got: 1 }, mfRifle: { got: 1 } };
       update(meRef(), { job: 'police', 'augs/mfCheck': { got: 1 }, 'augs/mfRifle': { got: 1 } });
@@ -4814,8 +4814,8 @@ function drawSkills(mo) {
     items.push({ key: 'cam' + id, make: () => L.circle([c.lat, c.lng], { radius: c.r || Logic.AUGS.cctv.v, color: '#64748b', weight: 2, dashArray: '4 6', fillColor: '#64748b', fillOpacity: .08, interactive: false })
       .bindTooltip(c.spy ? '📷 감시 카메라' : '📹 CCTV', { permanent: true, direction: 'center', className: 'trapTip' }) });
   }
-  // 마피아 모드: 떨어진 저격총 (모두에게 보임)
-  if (room.rifle) { const rf = room.rifle; items.push({ key: 'rifle' + rf.at, make: () => L.marker([rf.lat, rf.lng], { interactive: false, icon: L.divIcon({ className: '', iconSize: [30, 30], iconAnchor: [15, 15], html: '<div style="font-size:26px;line-height:30px;text-align:center">🔫</div>' }) })
+  // 마피아 모드: 떨어진 저격총 (모두에게 보임, 여러 자루일 수 있음)
+  for (const [id, rf] of Object.entries(room.rifles || {})) { items.push({ key: 'rifle' + id + rf.at, make: () => L.marker([rf.lat, rf.lng], { interactive: false, icon: L.divIcon({ className: '', iconSize: [30, 30], iconAnchor: [15, 15], html: '<div style="font-size:26px;line-height:30px;text-align:center">🔫</div>' }) })
     .bindTooltip('저격총 (시민이 10m 안에 가면 주움)', { permanent: true, direction: 'top', offset: [0, -12], className: 'spotTip' }) }); }
   // 우리 팀 그물
   for (const [id, n] of Object.entries(room.nets || {})) {
@@ -6419,7 +6419,7 @@ function renderResult() {
 // 한 판 더 (방장): 같은 방 로비로, 지난 게임 기록 정리
 $('#btnAgain').onclick = safe(async () => {
   const room = S.room; if (!room || room.hostId !== S.pid) return;
-  const u = { status: 'lobby', result: null, startAt: null, hits: null, events: null, traps: null, zones: null, spots: null, pings: null, fakes: null, mugung: null, timeShift: null, storm: null, cams: null, supplies: null, smokes: null, blackout: null, nets: null, blocks: null, radioJam: null, fog: null, votes: null, rifle: null, rps: null, bombs: null, chats: null, chatOpen: null, fx: null, iceMines: null, shelters: null };
+  const u = { status: 'lobby', result: null, startAt: null, hits: null, events: null, traps: null, zones: null, spots: null, pings: null, fakes: null, mugung: null, timeShift: null, storm: null, cams: null, supplies: null, smokes: null, blackout: null, nets: null, blocks: null, radioJam: null, fog: null, votes: null, rifles: null, rps: null, bombs: null, chats: null, chatOpen: null, fx: null, iceMines: null, shelters: null };
   u.asn = null; u.stabs = null; u.terr = null; u.terrLog = null;
   for (const id of Object.keys(room.players)) {
     for (const k of ['terrStun', 'terrHome', 'terrInv', 'hpMax', 'crewAt', 'stunUntil', 'hd', 'augIn', 'role', 'selfDmg', 'st', 'frozenUntil', 'anchor', 'qr', 'augs', 'augPicks', 'offer', 'stealthUntil', 'decoy', 'forfeit', 'stats',
@@ -6597,6 +6597,12 @@ $('#ov-tut').addEventListener('touchend', e => {
 // 방 데이터에 넣으면 폰마다 매번 받는 양이 계속 커져서 따로 둠. 7일 뒤엔 보안 규칙으로 못 열고, 그 판에 있던 폰이 다음에 앱을 열 때 지움
 const RP_EVERY_MS = 5000, RP_UPLOAD_MS = 30000, RP_KEEP_MS = 7 * 86400000, RP_GAP_SEC = 30;
 const RP_COL = { chaser: ['#ff4d4f', '#ff8a3d', '#f472b6', '#fb7185', '#e879f9'], runner: ['#3ba3ff', '#3ccf7a', '#22d3ee', '#a3e635', '#facc15', '#a78bfa', '#2dd4bf', '#60a5fa', '#fde047', '#c084fc'] };
+// 정해 둔 색이 모자라면(추격자 6명째·도망자 11명째부터) 같은 계열에서 더 만듦: 추격자는 붉은 쪽, 도망자는 푸른·초록 쪽, 밝기도 돌아가며 (역할마다 100명까지 안 겹침)
+const rpCol = (role, i) => {
+  const pal = RP_COL[role]; if (i < pal.length) return pal[i];
+  const k = i - pal.length, [h0, span] = role === 'chaser' ? [290, 100] : [45, 230];
+  return `hsl(${Math.round(h0 + (k * 0.618034 % 1) * span) % 360},80%,${[62, 46, 76][k % 3]}%)`;
+};
 const rpRef = (id, p) => ref(db, `replays/${id}` + (p ? '/' + p : ''));
 // 스킬 쓴 순간: 방 events에 남겨 두면 끝날 때 리플레이 meta로 옮겨짐 (리플레이 보안 규칙을 안 바꿔도 됨)
 // r: 범위 원, tlat/tlng: 지도에서 고른 곳(포위망 등), line: 봉쇄선, dur: 효과 시간(초)
@@ -6688,7 +6694,7 @@ function rpParse(v) {
   const n = { chaser: 0, runner: 0 }, P = {};
   for (const id of ids.sort((a, b) => ((MP[a] || {}).role === 'chaser' ? 0 : 1) - ((MP[b] || {}).role === 'chaser' ? 0 : 1) || String((MP[a] || {}).name).localeCompare(String((MP[b] || {}).name)))) {
     const p = MP[id] || { name: '?', role: 'runner' }, role = p.role === 'chaser' ? 'chaser' : 'runner';
-    P[id] = { ...p, col: RP_COL[role][n[role]++ % RP_COL[role].length], pts: tr[id] || [] };
+    P[id] = { ...p, col: rpCol(role, n[role]++), pts: tr[id] || [] };
   }
   const area = meta.area || null;
   if (area && area.poly && !Array.isArray(area.poly)) area.poly = Object.keys(area.poly).sort((x, y) => x - y).map(k => area.poly[k]);
