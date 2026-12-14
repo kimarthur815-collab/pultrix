@@ -44,6 +44,7 @@ button.primary{background:var(--runner)}button.danger{background:var(--chaser)}b
 .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0;line-height:1.5}
 .code{font-family:ui-monospace,Menlo,monospace;letter-spacing:3px;color:var(--warn)}
 .plist{list-style:none;margin:10px 0}.plist li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 14px;background:var(--panel);border:1px solid var(--line);border-radius:12px;margin:6px 0}
+#l-list,#r-list{max-height:50vh;overflow:auto} /* 사람이 많아도 아래 버튼(센서 켜기·게임 시작·한 판 더)이 멀리 밀려나지 않게 목록 안에서 스크롤 */
 .ok{color:var(--ok)}.warnTxt{color:var(--warn);min-height:20px;margin-top:8px}
 .stepper button{width:44px;padding:8px;margin:0}.stepper b{min-width:28px;text-align:center;font-size:18px}
 .lmap{height:260px;border-radius:12px;margin-top:10px;overflow:hidden}
@@ -544,7 +545,6 @@ const RULES = {
   MAP_EVERY_SEC: 20,         // 도망자 미니맵의 추격자 위치 갱신 간격
   TRACK_USES: 2,             // 추격자 기본 스킬 '즉시 추적' 판마다 횟수 (0이면 없음)
   ICE_SELF_USES: 3,          // 얼음땡: 도망자가 스스로 '얼음' 할 수 있는 횟수 (판마다, 0이면 없음)
-  MAX_PLAYERS: 10,
   START_DELAY_SEC: 6,        // 시작 버튼 → 역할 공개 → 3·2·1 → 숨는 시간 시작
   AREA_DEFAULT_M: 300,
   GPS_MAX_SPEED_MS: 8,       // 이보다 빠르게 '순간이동'한 GPS 값은 튄 값으로 보고 무시 (같은 쪽으로 3번 연속이면 인정)
@@ -2238,10 +2238,6 @@ $('#btnJoin').onclick = safe(async () => {
   if (st.val() !== 'lobby') return toast('이미 시작한 게임이에요');
   const pid = (await ensureAuth()) || rid(10, ALNUM);
   await set(ref(db, `rooms/${code}/players/${pid}`), { name, joinedAt: serverTimestamp() });
-  // 인원 확인은 들어간 뒤에 (넘치면 바로 나옴)
-  const ps = (await get(ref(db, `rooms/${code}/players`))).val() || {};
-  const order = Object.entries(ps).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0)).map(([id]) => id);
-  if (order.indexOf(pid) >= RULES.MAX_PLAYERS) { await remove(ref(db, `rooms/${code}/players/${pid}`)); return toast(`최대 ${RULES.MAX_PLAYERS}명까지예요`); }
   enterRoom(code, pid, name);
 });
 
@@ -2262,6 +2258,13 @@ function enterRoom(code, pid, name) {
   // 들어오기 5초 전부터의 알림만. 서버 시각(offset)을 받기 전에 폰 시계로 계산하면 시계가 늦은 폰에서 오래된 알림이 다시 떠서, 알림이 올 때마다 계산
   const enterReal = Date.now();
   S.evUnsub = onChildAdded(query(roomRef('events'), limitToLast(20)), s => { const e = s.val(); if (e && (e.at || 0) >= now() - (Date.now() - enterReal) - 5000) onEvent(e); });
+}
+// 게임 중 방 데이터가 바뀌면 다시 그리기 + 승패 판정. 사람이 많으면 위치가 초당 수십 번 와서 0.25초에 한 번으로 묶음 (마지막 변화는 꼭 그림)
+let roomDrawAt = 0, roomDrawT = 0;
+function drawRoomSoon() {
+  const wait = roomDrawAt + 250 - Date.now();
+  if (wait > 0) { if (!roomDrawT) roomDrawT = setTimeout(() => { roomDrawT = 0; drawRoomSoon(); }, wait); return; }
+  roomDrawAt = Date.now(); renderGame(); checkWin();
 }
 function onRoom() {
   const room = S.room, me = room && room.players && room.players[S.pid];
@@ -2284,7 +2287,7 @@ function onRoom() {
   if (room.status === 'playing') notifyPings(room, me);
   if (room.status === 'playing') {
     if (!me.role) return leaveLocal('이미 시작한 게임이에요');
-    enterGame(); renderGame(); checkWin(); // 1초 루프를 기다리지 않고 바로 판정
+    enterGame(); drawRoomSoon(); // 1초 루프를 기다리지 않고 바로 판정
   }
 }
 function onEvent(e) {
@@ -2682,7 +2685,7 @@ $('#btnRec').onclick = safe(async () => {
 function renderLobby() {
   const room = S.room, isHost = room.hostId === S.pid, players = Object.entries(room.players || {}), n = players.length;
   $('#l-code').textContent = S.code;
-  $('#l-count').textContent = `${n}/${RULES.MAX_PLAYERS}명`;
+  $('#l-count').textContent = `${n}명`;
   $('#l-list').innerHTML = players.map(([id, p]) =>
     `<li><span>${id === room.hostId ? '👑 ' : ''}${esc(p.name)}${id === S.pid ? ' (나)' : ''}</span><span class="${p.ready ? 'ok' : 'dim'}">${p.ready ? '준비 ✓' : '센서 대기'}</span></li>`).join('');
   $('#btnReady').style.display = S.sensorsOn ? 'none' : 'block';
